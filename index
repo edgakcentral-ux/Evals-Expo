@@ -1,0 +1,161 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Evaluación Oral Supervisada</title>
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 720px; margin: 20px auto; padding: 15px; background: #1e2229; color: #f1f3f4; }
+    .card { background: #282c34; padding: 25px; border-radius: 12px; box-shadow: 0 8px 24px rgba(0,0,0,0.4); border: 1px solid #3c4043; }
+    h2 { margin-top: 0; color: #ffffff; display: flex; justify-content: space-between; align-items: center; }
+    input { width: 100%; padding: 12px; font-size: 16px; margin: 8px 0 18px; border: 1px solid #5f6368; border-radius: 8px; box-sizing: border-box; background: #1e2229; color: white; }
+    
+    /* Contenedor de cámara estilo vigilancia */
+    .camera-container { position: relative; width: 100%; max-width: 360px; height: 210px; margin: 0 auto 15px; background: #000; border-radius: 10px; overflow: hidden; border: 2px solid #3c4043; display: flex; align-items: center; justify-content: center; }
+    video { width: 100%; height: 100%; object-fit: cover; transform: scaleX(-1); display: none; }
+    .cam-placeholder { color: #9aa0a6; font-size: 14px; text-align: center; padding: 15px; }
+    
+    /* Indicador REC parpadeante */
+    .rec-badge { position: absolute; top: 12px; left: 12px; background: rgba(0, 0, 0, 0.75); color: #ff4b4b; padding: 5px 10px; border-radius: 6px; font-size: 12px; font-weight: bold; display: none; align-items: center; gap: 6px; letter-spacing: 0.5px; border: 1px solid rgba(255,75,75,0.4); }
+    .rec-dot { width: 10px; height: 10px; background: #ff4b4b; border-radius: 50%; animation: blink 1s infinite; }
+    @keyframes blink { 0%, 100% { opacity: 1; } 50% { opacity: 0.2; } }
+
+    .timer { font-size: 36px; font-weight: bold; text-align: center; margin: 10px 0; color: #8ab4f8; font-variant-numeric: tabular-nums; }
+    button { padding: 14px 24px; font-size: 16px; font-weight: bold; border: none; border-radius: 8px; cursor: pointer; width: 100%; transition: 0.2s; }
+    #btnStart { background: #1a73e8; color: white; }
+    #btnStart:hover { background: #1557b0; }
+    #btnStop { background: #d93025; color: white; display: none; }
+    #transcriptBox { width: 100%; height: 54px; border: 1px solid #3c4043; border-radius: 8px; padding: 12px; overflow-y: auto; background: #1e2229; font-size: 14px; line-height: 1.5; margin-top: 15px; box-sizing: border-box; color: #e8eaed; }
+    .status { text-align: center; font-size: 14px; color: #9aa0a6; margin-top: 10px; }
+  </style>
+</head>
+<body>
+<div class="card">
+  <h2>
+    <span>Evaluación Oral (25 min)</span>
+    <span style="font-size: 12px; background: #3c4043; padding: 4px 8px; border-radius: 4px; color: #fbbc04;">SUPERVISADO</span>
+  </h2>
+  
+  <label><b>Tu Nombre y Apellido Completo:</b></label>
+  <input type="text" id="studentName" placeholder="Ej. María Gómez Pérez">
+
+  <div class="camera-container" id="camBox">
+    <div class="cam-placeholder" id="camPlaceholder">📷 Cámara en espera.<br>Se activará al iniciar la evaluación.</div>
+    <video id="webcamVideo" autoplay playsinline muted></video>
+    <div class="rec-badge" id="recBadge"><div class="rec-dot"></div> REC • SUPERVISIÓN ACTIVA</div>
+  </div>
+  
+  <div class="timer" id="timerDisplay">25:00</div>
+  
+  <button id="btnStart" onclick="iniciarEvaluacion()">🎙️ Iniciar Disertación</button>
+  <button id="btnStop" onclick="finalizarEvaluacion('Finalizado por el alumno')">⏹️ Terminar y Enviar</button>
+  
+  <div class="status" id="statusText">Usa Google Chrome o Edge. Permite cámara y micrófono.</div>
+  <div id="transcriptBox"></div>
+</div>
+
+<script>
+  const SCRIPT_URL = "https://script.google.com/macros/s/AKfycbyX23q4whDaPjRYXgfGTyZWTz_CC2_NlSbMWs6dpuKCou8rrsYlC3ADUAVrwaNWm0rK/exec"; 
+  const DURACION_SEGUNDOS = 25 * 60;
+  
+  let studentId = "EST-" + Math.floor(100000 + Math.random() * 900000);
+  let recognition, videoStream;
+  let finalTranscript = "";
+  let isRecording = false;
+  let timeLeft = DURACION_SEGUNDOS;
+  let timerInterval, syncInterval;
+
+  async function iniciarEvaluacion() {
+    const nombre = document.getElementById("studentName").value.trim();
+    if (!nombre) return alert("Por favor, escribe tu nombre completo antes de iniciar.");
+    
+    const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!SpeechRecognition) return alert("Usa Google Chrome o Microsoft Edge para esta evaluación.");
+
+    // 1. Activar cámara real del alumno para monitoreo visual en su pantalla
+    try {
+      videoStream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
+      const videoEl = document.getElementById("webcamVideo");
+      videoEl.srcObject = videoStream;
+      videoEl.style.display = "block";
+      document.getElementById("camPlaceholder").style.display = "none";
+      document.getElementById("recBadge").style.display = "flex";
+      document.getElementById("camBox").style.borderColor = "#ff4b4b";
+    } catch (err) {
+      return alert("Debes permitir el acceso a la CÁMARA y al MICRÓFONO para rendir esta evaluación.");
+    }
+
+    // 2. Activar reconocimiento de voz en vivo
+    recognition = new SpeechRecognition();
+    recognition.lang = "es-PE";
+    recognition.continuous = true;
+    recognition.interimResults = true;
+
+    recognition.onstart = () => {
+      document.getElementById("studentName").disabled = true;
+      document.getElementById("btnStart").style.display = "none";
+      document.getElementById("btnStop").style.display = "block";
+      isRecording = true;
+      document.getElementById("statusText").innerHTML = "<span style='color:#ff4b4b'>● Sesión monitoreada en vivo. Habla con claridad.</span>";
+
+      if (!timerInterval) {
+        timerInterval = setInterval(() => {
+          timeLeft--;
+          let mins = Math.floor(timeLeft / 60).toString().padStart(2, '0');
+          let secs = (timeLeft % 60).toString().padStart(2, '0');
+          document.getElementById("timerDisplay").innerText = `${mins}:${secs}`;
+          if (timeLeft <= 0) finalizarEvaluacion("Tiempo límite alcanzado.");
+        }, 1000);
+
+        enviarDatos();
+        syncInterval = setInterval(enviarDatos, 4000);
+      }
+    };
+
+    recognition.onresult = (event) => {
+      let interimTranscript = "";
+      for (let i = event.resultIndex; i < event.results.length; ++i) {
+        if (event.results[i].isFinal) {
+          finalTranscript += event.results[i][0].transcript + ". ";
+        } else {
+          interimTranscript += event.results[i][0].transcript;
+        }
+      }
+      document.getElementById("transcriptBox").innerHTML = finalTranscript + "<i style='color:#9aa0a6'>" + interimTranscript + "</i>";
+      const box = document.getElementById("transcriptBox");
+      box.scrollTop = box.scrollHeight;
+    };
+
+    recognition.onend = () => { if (isRecording) recognition.start(); };
+    recognition.start();
+  }
+
+  function enviarDatos() {
+    const nombre = document.getElementById("studentName").value.trim();
+    fetch(SCRIPT_URL, {
+      method: "POST",
+      body: JSON.stringify({ id: studentId, nombre: nombre, texto: finalTranscript })
+    })
+    .then(res => res.json())
+    .then(data => {
+      if (data.status === "DETENIDO") finalizarEvaluacion("El profesor ha detenido tu sesión.");
+    }).catch(err => console.log("Sincronizando..."));
+  }
+
+  function finalizarEvaluacion(motivo) {
+    if (!isRecording) return;
+    isRecording = false;
+    clearInterval(timerInterval);
+    clearInterval(syncInterval);
+    if (recognition) recognition.stop();
+    if (videoStream) videoStream.getTracks().forEach(track => track.stop());
+    
+    document.getElementById("recBadge").style.display = "none";
+    document.getElementById("camBox").style.borderColor = "#34a853";
+    enviarDatos();
+    document.getElementById("btnStop").style.display = "none";
+    document.getElementById("statusText").innerHTML = `<b style="color:#81c995">✅ Evaluación terminada (${motivo}). Ya puedes cerrar esta ventana.</b>`;
+  }
+</script>
+</body>
+</html>
